@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/elnerd/nats-pipeline-function/pipeline"
 	"log"
-	"nats-pipeline-function/src/pkg/pipeline"
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"

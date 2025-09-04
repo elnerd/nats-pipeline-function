@@ -1,4 +1,5 @@
-module nats-pipeline-function
+module github.com/elnerd/nats-pipeline-function
+
 
 go 1.25
 
