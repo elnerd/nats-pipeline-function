@@ -1,9 +1,9 @@
 module github.com/elnerd/nats-pipeline-function
 
-
 go 1.25
 
 require (
+	github.com/kelseyhightower/envconfig v1.4.0
 	github.com/nats-io/nats-server/v2 v2.11.8
 	github.com/nats-io/nats.go v1.45.0
 )

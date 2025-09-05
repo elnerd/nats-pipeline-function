@@ -3,12 +3,15 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/kelseyhightower/envconfig"
 )
 import "github.com/nats-io/nats.go"
 
@@ -213,4 +216,117 @@ func waitForSignal(logger *log.Logger) {
 	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGKILL)
 	<-sigChan
 	logger.Println("shutdown signal received")
+}
+
+type PipelineInterface interface {
+	On(subject string)
+	getQueueName() string
+	getDurableName() string
+	connect()
+	hasConnected() bool
+}
+type Pipeline struct {
+	Name string // Name of tool that is running, used to generate Queue and Durable name
+
+	//
+	logger       *log.Logger
+	config       EnvConfig
+	streamConfig *nats.StreamConfig
+	nc           *nats.Conn
+	js           nats.JetStreamContext
+}
+
+func (p *Pipeline) connect() error {
+	nc, err := nats.Connect(p.config.URL)
+	if err != nil {
+		p.logger.Printf("PubSubRunner: failed to connect to nats, reason: %v", err)
+		return fmt.Errorf("failed to connect to nats, reason: %v", err)
+	}
+	p.nc = nc
+	js, err := nc.JetStream()
+	if err != nil {
+		p.logger.Printf("PubSubRunner: failed to get JetStream, reason: %v", err)
+		return fmt.Errorf("failed to get JetStream, reason: %v", err)
+	}
+	p.js = js
+
+	// Set up JetStream
+	streamCfg := &nats.StreamConfig{
+		Name:     "PIPELINE",
+		Subjects: []string{"pipeline.>"},
+		Storage:  nats.FileStorage,
+		Replicas: 1,
+		MaxAge:   7 * 24 * time.Hour,
+	}
+	_, err = js.StreamInfo(streamCfg.Name)
+	if err != nil {
+		if errors.Is(err, nats.ErrStreamNotFound) {
+			_, err = js.AddStream(streamCfg)
+			if err != nil {
+				p.logger.Printf("PubSubRunner: failed to create Stream, reason: %v", err)
+				return fmt.Errorf("failed to create Stream, reason: %v", err)
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Pipeline) hasConnected() bool {
+	return p.nc != nil && p.js != nil
+}
+
+type CallbackFunctionType[T_in any, T_out any] func(ctx context.Context, in T_in, meta Meta, helper *Helper) (out *T_out, err error)
+
+func (p *Pipeline) On(subject string, callback FunctionHandlerType[any, any], inputType any) error {
+
+	_, err := p.js.QueueSubscribe(subject, p.getQueueName(), func(msg *nats.Msg) {
+		fmt.Println("Got message")
+		var in any
+		err := json.Unmarshal(msg.Data, &in)
+	}, nats.Durable(p.getDurableName()), nats.ManualAck(), nats.AckWait(p.config.AckWait), nats.MaxAckPending(p.config.MaxAckPending))
+	if err != nil {
+		return fmt.Errorf("failed to subscribe to subject %s, reason %v", subject, err)
+	}
+	if !p.hasConnected() {
+		err := p.connect()
+		if err != nil {
+			return fmt.Errorf("failed to connect to nats, reason: %v", err)
+		}
+	}
+
+	return nil
+}
+func (p *Pipeline) getQueueName() string {
+	return fmt.Sprintf("queue-%s", p.Name)
+}
+func (p *Pipeline) getDurableName() string {
+	return fmt.Sprintf("durable-%s", p.Name)
+}
+
+func NewFromEnv(name string, logger *log.Logger) (Pipeline, error) {
+	envConfig := &EnvConfig{}
+	err := envconfig.Process("NATS", &envConfig)
+	if err != nil {
+		return Pipeline{}, err
+	}
+
+	if envConfig.PublishSubject == "" && envConfig.SubscribeSubject == "" {
+		return Pipeline{}, fmt.Errorf("need publish or subscribe subject")
+	}
+	streamConfig := nats.StreamConfig{
+		Name:     "PIPELINE_STREAM",
+		Subjects: []string{"pipeline.>"},
+		Storage:  nats.FileStorage,
+		Replicas: 1,
+		MaxAge:   7 * 24 * time.Hour,
+	}
+	pl := Pipeline{
+		Name:   name,
+		logger: logger,
+
+		config:       *envConfig,
+		streamConfig: &streamConfig,
+	}
+	return pl, nil
+
 }
